@@ -1,0 +1,651 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>Nova</title>
+<style>
+  :root {
+    --idle-a: #2fd0ff;
+    --idle-b: #7c4dff;
+    --idle-c: #35e58f;
+    --listen-a: #35e58f;
+    --listen-b: #2fd0ff;
+    --think-a: #ffb020;
+    --think-b: #7c4dff;
+    --speak-a: #ff4dc4;
+    --speak-b: #2fd0ff;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%;
+    background: #05070d url("{{ url_for('static', filename='bg.jpg') }}") center center / cover no-repeat fixed;
+    overflow: hidden;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  }
+  canvas#bg {
+    position: fixed; inset: 0;
+    width: 100%; height: 100%;
+    z-index: 0;
+    pointer-events: none;
+  }
+  #dimmer {
+    position: fixed; inset: 0;
+    background: rgba(4,6,12,0.55);
+    z-index: 0;
+    pointer-events: none;
+  }
+  #vignette {
+    position: fixed;
+    top: 50%; left: 50%;
+    width: min(75vw, 75vh);
+    height: min(75vw, 75vh);
+    transform: translate(-50%, -50%);
+    background: radial-gradient(circle, rgba(0,0,0,0.55) 0%, rgba(0,0,0,0.3) 45%, transparent 72%);
+    z-index: 0;
+    pointer-events: none;
+  }
+  #stage {
+    position: fixed; inset: 0;
+    display: flex; align-items: center; justify-content: center;
+    z-index: 1;
+  }
+  canvas#orb {
+    width: min(60vw, 60vh);
+    height: min(60vw, 60vh);
+    touch-action: none;
+  }
+  #status {
+    position: fixed;
+    bottom: 8%;
+    left: 0; right: 0;
+    text-align: center;
+    color: rgba(255,255,255,0.75);
+    font-family: "Courier New", monospace;
+    font-size: 13px;
+    letter-spacing: 0.25em;
+    text-transform: uppercase;
+    font-weight: 700;
+    transition: opacity 0.4s ease, color 0.4s ease;
+    user-select: none;
+    -webkit-user-select: none;
+    z-index: 2;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+  }
+  #status::before {
+    content: '';
+    width: 7px; height: 7px;
+    border-radius: 50%;
+    background: currentColor;
+    box-shadow: 0 0 8px currentColor;
+    animation: statusPulse 1.4s ease-in-out infinite;
+  }
+  @keyframes statusPulse {
+    0%, 100% { opacity: 0.4; transform: scale(0.85); }
+    50% { opacity: 1; transform: scale(1.1); }
+  }
+  #caption {
+    position: fixed;
+    bottom: 13.5%;
+    left: 6%; right: 6%;
+    text-align: center;
+    color: rgba(255,255,255,0.7);
+    font-family: "Courier New", monospace;
+    font-size: 14px;
+    line-height: 1.5;
+    max-height: 3.2em;
+    overflow: hidden;
+    opacity: 0;
+    transition: opacity 0.4s ease;
+    user-select: none;
+    -webkit-user-select: none;
+    z-index: 2;
+  }
+  #caption.show { opacity: 1; }
+  #debug {
+    position: fixed;
+    top: 12px; left: 12px;
+    font-family: "Courier New", monospace;
+    font-size: 11px;
+    color: rgba(255,255,255,0.7);
+    background: rgba(0,0,0,0.5);
+    padding: 8px 10px;
+    border-radius: 6px;
+    line-height: 1.6;
+    z-index: 5;
+    pointer-events: none;
+    white-space: pre;
+  }
+</style>
+</head>
+<body>
+
+<canvas id="bg"></canvas>
+<div id="dimmer"></div>
+<div id="vignette"></div>
+
+<div id="stage">
+  <canvas id="orb" width="600" height="600"></canvas>
+</div>
+<div id="caption"></div>
+<div id="status">initializing</div>
+<div id="debug">debug loading...</div>
+
+<script>
+// ---------- SUBTLE ANIMATED OVERLAY (on top of your real background photo) ----------
+const bgCanvas = document.getElementById('bg');
+const bgCtx = bgCanvas.getContext('2d');
+let bgW, bgH;
+
+function resizeBg() {
+  bgW = bgCanvas.width = window.innerWidth;
+  bgH = bgCanvas.height = window.innerHeight;
+}
+resizeBg();
+window.addEventListener('resize', resizeBg);
+
+const stars = Array.from({ length: 70 }, () => ({
+  x: Math.random(), y: Math.random(),
+  r: Math.random() * 1.3 + 0.3,
+  tw: Math.random() * Math.PI * 2,
+  speed: 0.5 + Math.random() * 1.5
+}));
+
+let bgT = 0;
+function drawBg() {
+  bgT += 0.008;
+  bgCtx.clearRect(0, 0, bgW, bgH); // transparent, so your photo shows through
+
+  stars.forEach(s => {
+    const tw = 0.4 + 0.6 * Math.abs(Math.sin(bgT * s.speed + s.tw));
+    bgCtx.beginPath();
+    bgCtx.arc(s.x * bgW, s.y * bgH, s.r, 0, Math.PI * 2);
+    bgCtx.fillStyle = `rgba(255,255,255,${0.6 * tw})`;
+    bgCtx.fill();
+  });
+
+  requestAnimationFrame(drawBg);
+}
+drawBg();
+
+// ---------- ORB ----------
+const canvas = document.getElementById('orb');
+const ctx = canvas.getContext('2d');
+const statusEl = document.getElementById('status');
+const captionEl = document.getElementById('caption');
+const debugEl = document.getElementById('debug');
+
+let W = canvas.width, H = canvas.height;
+let cx = W/2, cy = H/2;
+
+// ---------- STATE ----------
+// idle | listening | thinking | speaking
+let state = 'idle';
+let amplitude = 0;       // 0..1 driven by mic or playback
+let targetAmplitude = 0;
+let t = 0;
+
+const palettes = {
+  idle:      ['#2fd0ff', '#7c4dff', '#35e58f'],
+  listening: ['#35e58f', '#2fd0ff', '#7c4dff'],
+  thinking:  ['#ffb020', '#7c4dff', '#2fd0ff'],
+  speaking:  ['#ff4dc4', '#2fd0ff', '#35e58f'],
+  error:     ['#ff4d4d', '#ff8080', '#ffb3b3'],
+};
+
+function setState(s) {
+  state = s;
+  statusEl.textContent = {
+    idle: 'listening',
+    listening: 'listening',
+    thinking: 'thinking',
+    speaking: 'speaking',
+    error: 'error'
+  }[s];
+  statusEl.style.color = (palettes[s] || palettes.idle)[0];
+}
+
+// ---------- ORB RENDER (HUD dial style) ----------
+const NUM_TICKS = 72;
+const ticks = Array.from({ length: NUM_TICKS }, () => ({
+  flicker: Math.random() * Math.PI * 2,
+  flickerSpeed: 1.5 + Math.random() * 2.5
+}));
+
+function draw() {
+  t += 0.016;
+  amplitude += (targetAmplitude - amplitude) * 0.18;
+
+  ctx.clearRect(0, 0, W, H);
+
+  const colors = palettes[state] || palettes.idle;
+  const isTalking = amplitude > 0.06; // drives the "blink when I talk" effect
+
+  const outerR = W * 0.40;
+  const ringR  = W * 0.34;
+  const dashR  = W * 0.245;
+  const coreBaseR = W * 0.175;
+  const breathe = Math.sin(t * (state === 'thinking' ? 3.4 : 1.1)) * (W * 0.008);
+  const coreR = coreBaseR + breathe + amplitude * W * 0.035;
+
+  // ambient outer glow
+  const glow = ctx.createRadialGradient(cx, cy, coreR * 0.3, cx, cy, outerR * 1.5);
+  glow.addColorStop(0, colors[0] + '40');
+  glow.addColorStop(0.6, colors[1] + '15');
+  glow.addColorStop(1, 'transparent');
+  ctx.fillStyle = glow;
+  ctx.beginPath();
+  ctx.arc(cx, cy, outerR * 1.5, 0, Math.PI * 2);
+  ctx.fill();
+
+  // --- outer tick ring, rotates slowly, blinks/flickers when talking ---
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.rotate(t * 0.06);
+  for (let i = 0; i < NUM_TICKS; i++) {
+    const angle = (i / NUM_TICKS) * Math.PI * 2;
+    const isMajor = i % 6 === 0;
+    const len = isMajor ? W * 0.03 : W * 0.016;
+    let alpha = isMajor ? 1 : 0.6;
+    if (isTalking) {
+      const tk = ticks[i];
+      const flicker = 0.5 + 0.5 * Math.sin(t * tk.flickerSpeed * (1 + amplitude * 4) + tk.flicker);
+      alpha = Math.min(1, alpha + flicker * amplitude * 1.4);
+    }
+    const x1 = Math.cos(angle) * outerR;
+    const y1 = Math.sin(angle) * outerR;
+    const x2 = Math.cos(angle) * (outerR - len);
+    const y2 = Math.sin(angle) * (outerR - len);
+    ctx.beginPath();
+    ctx.moveTo(x1, y1);
+    ctx.lineTo(x2, y2);
+    ctx.strokeStyle = `rgba(255,255,255,${alpha})`;
+    ctx.shadowColor = '#ffffff';
+    ctx.shadowBlur = isMajor ? 4 : 0;
+    ctx.lineWidth = isMajor ? 2.5 : 1.5;
+    ctx.stroke();
+  }
+  ctx.shadowBlur = 0;
+  ctx.restore();
+
+  // --- ring outline ---
+  ctx.beginPath();
+  ctx.arc(cx, cy, ringR, 0, Math.PI * 2);
+  ctx.strokeStyle = 'rgba(255,255,255,0.35)';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  // --- sweeping activity arc on the ring (length = amplitude, or slow spin when thinking) ---
+  const sweepSpeed = state === 'thinking' ? 1.8 : 0.5;
+  const sweepStart = t * sweepSpeed;
+  const sweepLen = state === 'thinking'
+    ? 1.1 + Math.sin(t * 2) * 0.4
+    : 0.3 + amplitude * 2.2;
+  ctx.beginPath();
+  ctx.arc(cx, cy, ringR, sweepStart, sweepStart + sweepLen);
+  ctx.strokeStyle = colors[0];
+  ctx.lineWidth = 4;
+  ctx.lineCap = 'round';
+  ctx.shadowColor = colors[0];
+  ctx.shadowBlur = 18 + amplitude * 20;
+  ctx.stroke();
+  ctx.shadowBlur = 0;
+
+  // --- inner dashed ring, counter-rotates ---
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.rotate(-t * 0.1);
+  ctx.setLineDash([W * 0.012, W * 0.018]);
+  ctx.beginPath();
+  ctx.arc(0, 0, dashR, 0, Math.PI * 2);
+  ctx.strokeStyle = 'rgba(255,255,255,0.45)';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.restore();
+
+  // --- glowing core ---
+  const coreGrad = ctx.createRadialGradient(cx, cy, 0, cx, cy, coreR);
+  coreGrad.addColorStop(0, colors[0] + '55');
+  coreGrad.addColorStop(0.7, colors[1] + '3a');
+  coreGrad.addColorStop(1, colors[2] + '20');
+  ctx.beginPath();
+  ctx.arc(cx, cy, coreR, 0, Math.PI * 2);
+  ctx.fillStyle = coreGrad;
+  ctx.shadowColor = colors[0];
+  ctx.shadowBlur = 40 + amplitude * 40;
+  ctx.fill();
+  ctx.shadowBlur = 0;
+  ctx.strokeStyle = colors[0];
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  // --- center label: N . O . V . A ---
+  ctx.save();
+  const fontSize = W * 0.052;
+  ctx.font = `600 ${fontSize}px "Courier New", monospace`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  const label = 'N . O . V . A .'.split('');
+  const totalWidth = label.reduce((sum, ch) => sum + ctx.measureText(ch).width, 0);
+  let lx = cx - totalWidth / 2;
+  const labelAlpha = isTalking ? 0.75 + amplitude * 0.25 : 0.9;
+  ctx.shadowColor = colors[0];
+  ctx.shadowBlur = 14;
+  for (const ch of label) {
+    const w = ctx.measureText(ch).width;
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = 'rgba(0,0,0,0.7)';
+    ctx.strokeText(ch, lx + w / 2, cy);
+    ctx.fillStyle = `rgba(255,255,255,${labelAlpha})`;
+    ctx.fillText(ch, lx + w / 2, cy);
+    lx += w;
+  }
+  ctx.restore();
+
+  requestAnimationFrame(draw);
+}
+draw();
+
+// ---------- AUDIO: MIC AMPLITUDE (for listening visual) ----------
+let audioCtx, micAnalyser, micDataArray, micSource, micStream;
+
+async function initMic() {
+  micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  micSource = audioCtx.createMediaStreamSource(micStream);
+  micAnalyser = audioCtx.createAnalyser();
+  micAnalyser.fftSize = 256;
+  micDataArray = new Uint8Array(micAnalyser.frequencyBinCount);
+  micSource.connect(micAnalyser);
+  pollMic();
+
+  initRecorder(micStream);
+  captureEnabled = true;
+  debugTick();
+  startNextChunk();
+}
+
+function pollMic() {
+  if (!micAnalyser) return;
+  micAnalyser.getByteFrequencyData(micDataArray);
+  if (state === 'listening' || state === 'idle') {
+    const avg = micDataArray.reduce((a, b) => a + b, 0) / micDataArray.length;
+    targetAmplitude = Math.min(avg / 60, 1);
+  }
+  requestAnimationFrame(pollMic);
+}
+
+// ---------- VOICE CAPTURE (MediaRecorder, fixed-interval chunks) ----------
+// We record your voice directly and send the audio to our own backend for
+// transcription via Gemini, instead of relying on the browser's built-in
+// Speech Recognition (which depends on Google's own speech service and can
+// be blocked on some networks/regions/webviews regardless of your internet).
+//
+// NOTE: we deliberately do NOT use mic amplitude to decide when to start/stop
+// recording. Chrome suspends the Web Audio API graph until the page gets a
+// real user gesture (click/tap/key) -- and since this page has no button by
+// design, that gesture may never happen, which would leave amplitude stuck
+// at 0 forever. So instead we just record in fixed ~4s chunks continuously
+// and let Gemini itself tell us whether each chunk contained real speech.
+let mediaRecorder = null;
+let recordedChunks = [];
+let isRecording = false;
+let captureEnabled = false;
+let recordingSafetyTimer = null;
+
+const CHUNK_MS = 4000;   // length of each recorded chunk
+const CHUNK_GAP_MS = 250; // short pause between chunks
+
+function pickRecorderMime() {
+  const candidates = [
+    'audio/webm;codecs=opus',
+    'audio/webm',
+    'audio/ogg;codecs=opus',
+    'audio/mp4',
+  ];
+  for (const m of candidates) {
+    if (window.MediaRecorder && MediaRecorder.isTypeSupported(m)) return m;
+  }
+  return '';
+}
+const RECORDER_MIME = pickRecorderMime();
+
+function initRecorder(stream) {
+  if (!window.MediaRecorder) {
+    showErrorPersistent('This browser doesn\'t support audio recording (MediaRecorder). Please use Chrome or Edge.');
+    return;
+  }
+  const opts = RECORDER_MIME ? { mimeType: RECORDER_MIME } : undefined;
+  mediaRecorder = new MediaRecorder(stream, opts);
+
+  mediaRecorder.ondataavailable = (e) => {
+    if (e.data && e.data.size > 0) recordedChunks.push(e.data);
+  };
+
+  mediaRecorder.onstop = async () => {
+    isRecording = false;
+    clearTimeout(recordingSafetyTimer);
+    const blob = new Blob(recordedChunks, { type: RECORDER_MIME || 'audio/webm' });
+    recordedChunks = [];
+    console.log('[voice] chunk stopped, size =', blob.size);
+
+    if (blob.size < 1200) {
+      // essentially silence -- just start the next chunk
+      scheduleNextChunk();
+      return;
+    }
+    await sendForTranscription(blob);
+  };
+
+  mediaRecorder.onerror = (e) => {
+    console.warn('[voice] recorder error:', e.error || e);
+  };
+}
+
+function startNextChunk() {
+  if (!(state === 'listening' || state === 'idle')) return;
+  if (!mediaRecorder || isRecording) return;
+  recordedChunks = [];
+  try {
+    mediaRecorder.start();
+    isRecording = true;
+    console.log('[voice] chunk recording started');
+    recordingSafetyTimer = setTimeout(() => {
+      if (mediaRecorder && mediaRecorder.state === 'recording') mediaRecorder.stop();
+    }, CHUNK_MS);
+  } catch (e) {
+    console.warn('[voice] failed to start recording:', e.message);
+    setTimeout(startNextChunk, 800);
+  }
+}
+
+function scheduleNextChunk() {
+  if (state === 'listening' || state === 'idle') {
+    setTimeout(startNextChunk, CHUNK_GAP_MS);
+  }
+}
+
+function resumeCapture() {
+  setState('listening');
+  scheduleNextChunk();
+}
+
+async function sendForTranscription(blob) {
+  setState('thinking');
+  statusEl.textContent = 'hearing you';
+  try {
+    const res = await fetch('/api/transcribe', {
+      method: 'POST',
+      headers: { 'Content-Type': blob.type || 'audio/webm' },
+      body: blob,
+    });
+    const data = await res.json();
+    if (data.error) throw new Error(data.error);
+    const text = (data.text || '').trim();
+    console.log('[voice] transcribed:', JSON.stringify(text));
+    if (text.length > 1) {
+      await handleUserSpeech(text);
+    } else {
+      resumeCapture();
+    }
+  } catch (e) {
+    showError(e.message || 'Transcription failed.');
+  }
+}
+
+// Lightweight debug HUD updater -- purely informational, not tied to capture logic
+function debugTick() {
+  if (debugEl) {
+    debugEl.textContent =
+      `state: ${state}\n` +
+      `mic level (visual only): ${amplitude.toFixed(3)}\n` +
+      `audio context: ${audioCtx ? audioCtx.state : 'n/a'}\n` +
+      `capture enabled: ${captureEnabled}\n` +
+      `recording chunk: ${isRecording}\n` +
+      `recorder mime: ${RECORDER_MIME || 'NONE SUPPORTED'}\n` +
+      `mic stream: ${micStream ? 'connected' : 'not connected'}`;
+  }
+  requestAnimationFrame(debugTick);
+}
+
+// ---------- CONVERSATION FLOW ----------
+let errorTimer = null;
+function showError(message) {
+  console.error(message);
+  setState('error');
+  captionEl.textContent = message;
+  captionEl.classList.add('show');
+  clearTimeout(errorTimer);
+  errorTimer = setTimeout(() => {
+    captionEl.classList.remove('show');
+    resumeCapture();
+  }, 3500);
+}
+
+// Persistent error for unrecoverable setup problems (unsupported browser, etc)
+// -- does not auto-clear like showError().
+function showErrorPersistent(message) {
+  console.error(message);
+  setState('error');
+  captionEl.textContent = message;
+  captionEl.classList.add('show');
+}
+
+async function handleUserSpeech(text) {
+  setState('thinking');
+  targetAmplitude = 0.15;
+  captionEl.textContent = text;
+  captionEl.classList.add('show');
+
+  try {
+    const res = await fetch('/api/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text })
+    });
+    const data = await res.json();
+    if (data.error) throw new Error(data.error);
+    await speak(data.reply);
+  } catch (e) {
+    showError(e.message || 'Something went wrong talking to Nova.');
+  }
+}
+
+// If the browser blocks autoplay (no interaction yet), we queue the audio
+// and silently retry on the very first click/tap/keypress anywhere.
+let pendingPlay = null;
+function armAudioUnlock() {
+  const unlock = () => {
+    if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume();
+    if (pendingPlay) {
+      const el = pendingPlay;
+      pendingPlay = null;
+      el.play().catch(() => {});
+    }
+  };
+  ['click', 'touchstart', 'keydown'].forEach(evt =>
+    document.addEventListener(evt, unlock, { once: true })
+  );
+}
+armAudioUnlock();
+
+async function speak(text) {
+  captionEl.textContent = text;
+  captionEl.classList.add('show');
+  setState('speaking');
+
+  const res = await fetch('/api/tts', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text })
+  });
+  if (!res.ok) {
+    let msg = 'Voice generation failed.';
+    try { const d = await res.json(); if (d.error) msg = d.error; } catch (_) {}
+    showError(msg);
+    return;
+  }
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const audioEl = new Audio(url);
+
+  const src = audioCtx.createMediaElementSource(audioEl);
+  const analyser = audioCtx.createAnalyser();
+  analyser.fftSize = 256;
+  const dataArray = new Uint8Array(analyser.frequencyBinCount);
+  src.connect(analyser);
+  analyser.connect(audioCtx.destination);
+
+  function pollPlayback() {
+    if (state !== 'speaking') return;
+    analyser.getByteFrequencyData(dataArray);
+    const avg = dataArray.reduce((a, b) => a + b, 0) / dataArray.length;
+    targetAmplitude = Math.min(avg / 50, 1);
+    requestAnimationFrame(pollPlayback);
+  }
+
+  audioEl.onplay = () => pollPlayback();
+  audioEl.onended = () => {
+    URL.revokeObjectURL(url);
+    targetAmplitude = 0;
+    captionEl.classList.remove('show');
+    resumeCapture();
+  };
+
+  try {
+    await audioEl.play();
+  } catch (e) {
+    // Autoplay blocked -- queue it and wait for the first user interaction
+    pendingPlay = audioEl;
+  }
+}
+
+// ---------- BOOT (no button — starts automatically) ----------
+if (debugEl) debugEl.textContent = 'requesting microphone access...';
+
+(async function boot() {
+  if (!window.MediaRecorder) {
+    setState('error');
+    statusEl.textContent = 'unsupported browser';
+    captionEl.textContent = 'This browser doesn\'t support audio recording. Please use Chrome or Edge.';
+    captionEl.classList.add('show');
+    return;
+  }
+  try {
+    await initMic();
+    setState('listening');
+  } catch (e) {
+    console.error(e);
+    setState('error');
+    statusEl.textContent = 'mic blocked';
+    captionEl.textContent = 'Microphone access was blocked or denied. If you\'re viewing this inside an editor/preview window, open it in a real browser tab instead, then allow mic access.';
+    captionEl.classList.add('show');
+  }
+})();
+</script>
+</body>
+</html>
